@@ -9,6 +9,7 @@ from flask import Response, current_app, g, has_request_context, request
 from prometheus_client import (
     CollectorRegistry,
     Counter,
+    Gauge,
     Histogram,
     generate_latest,
     multiprocess,
@@ -60,9 +61,32 @@ class Observability:
             ["event", "channel", "status"],
             registry=self.registry,
         )
+        self.background_jobs_total = Counter(
+            "finmind_background_jobs_total",
+            "Total background job lifecycle events by job type and outcome.",
+            ["job_type", "outcome"],
+            registry=self.registry,
+        )
+        self.background_job_duration_seconds = Histogram(
+            "finmind_background_job_duration_seconds",
+            "Background job execution duration in seconds.",
+            ["job_type", "outcome"],
+            buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30),
+            registry=self.registry,
+        )
+        self.background_jobs_queue_depth = Gauge(
+            "finmind_background_jobs_queue_depth",
+            "Current number of background jobs by status.",
+            ["status"],
+            registry=self.registry,
+        )
 
     def observe_http_request(
-        self, method: str, endpoint: str, status_code: int, duration_seconds: float
+        self,
+        method: str,
+        endpoint: str,
+        status_code: int,
+        duration_seconds: float,
     ) -> None:
         status = str(status_code)
         self.http_requests_total.labels(
@@ -78,6 +102,22 @@ class Observability:
         self.reminder_events_total.labels(
             event=event, channel=channel, status=status
         ).inc()
+
+    def record_background_job_event(
+        self,
+        job_type: str,
+        outcome: str,
+        duration_seconds: float | None = None,
+    ) -> None:
+        self.background_jobs_total.labels(job_type=job_type, outcome=outcome).inc()
+        if duration_seconds is not None:
+            self.background_job_duration_seconds.labels(
+                job_type=job_type, outcome=outcome
+            ).observe(duration_seconds)
+
+    def set_background_job_queue_depth(self, counts: dict[str, int]) -> None:
+        for status_name, count in counts.items():
+            self.background_jobs_queue_depth.labels(status=status_name).set(count)
 
     def metrics_response(self) -> Response:
         if self.multiprocess_enabled:
@@ -137,3 +177,21 @@ def track_reminder_event(event: str, channel: str, status: str = "ok") -> None:
     obs = current_app.extensions.get("observability")
     if obs:
         obs.record_reminder_event(event=event, channel=channel, status=status)
+
+
+def track_background_job_event(
+    job_type: str, outcome: str, duration_seconds: float | None = None
+) -> None:
+    obs = current_app.extensions.get("observability")
+    if obs:
+        obs.record_background_job_event(
+            job_type=job_type,
+            outcome=outcome,
+            duration_seconds=duration_seconds,
+        )
+
+
+def update_background_job_queue_metrics(counts: dict[str, int]) -> None:
+    obs = current_app.extensions.get("observability")
+    if obs:
+        obs.set_background_job_queue_depth(counts)

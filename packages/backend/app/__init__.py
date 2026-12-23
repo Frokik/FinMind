@@ -8,6 +8,7 @@ from .observability import (
     finalize_request,
     init_request_context,
 )
+from .services.jobs import start_job_scheduler
 from flask_cors import CORS
 import click
 import os
@@ -33,6 +34,13 @@ def create_app(settings: Settings | None = None) -> Flask:
         TWILIO_AUTH_TOKEN=cfg.twilio_auth_token,
         TWILIO_WHATSAPP_FROM=cfg.twilio_whatsapp_from,
         EMAIL_FROM=cfg.email_from,
+        JOB_DEFAULT_MAX_ATTEMPTS=cfg.job_default_max_attempts,
+        JOB_RETRY_BASE_DELAY_SECONDS=cfg.job_retry_base_delay_seconds,
+        JOB_RETRY_MAX_DELAY_SECONDS=cfg.job_retry_max_delay_seconds,
+        JOB_RETRY_BACKOFF_FACTOR=cfg.job_retry_backoff_factor,
+        JOB_STALE_RUNNING_TIMEOUT_SECONDS=(cfg.job_stale_running_timeout_seconds),
+        JOB_WORKER_ENABLED=cfg.job_worker_enabled,
+        JOB_WORKER_POLL_SECONDS=cfg.job_worker_poll_seconds,
     )
 
     # Logging
@@ -55,6 +63,10 @@ def create_app(settings: Settings | None = None) -> Flask:
     # Backward-compatible schema patch for existing databases.
     with app.app_context():
         _ensure_schema_compatibility(app)
+
+    scheduler = start_job_scheduler(app)
+    if scheduler is not None:
+        app.extensions["job_scheduler"] = scheduler
 
     @app.before_request
     def _before_request():
@@ -110,11 +122,29 @@ def _ensure_schema_compatibility(app: Flask) -> None:
             NOT NULL DEFAULT 'INR'
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS background_jobs (
+              id SERIAL PRIMARY KEY,
+              user_id INT REFERENCES users(id) ON DELETE CASCADE,
+              job_type VARCHAR(100) NOT NULL,
+              payload TEXT NOT NULL DEFAULT '{}',
+              idempotency_key VARCHAR(128) UNIQUE,
+              status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+              attempts INT NOT NULL DEFAULT 0,
+              max_attempts INT NOT NULL DEFAULT 3,
+              next_run_at TIMESTAMP NOT NULL DEFAULT NOW(),
+              started_at TIMESTAMP,
+              completed_at TIMESTAMP,
+              last_error TEXT,
+              created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+              updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+            )
+            """
+        )
         conn.commit()
     except Exception:
-        app.logger.exception(
-            "Schema compatibility patch failed for users.preferred_currency"
-        )
+        app.logger.exception("Schema compatibility patch failed")
         conn.rollback()
     finally:
         conn.close()

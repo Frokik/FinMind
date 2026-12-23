@@ -23,6 +23,15 @@ class Settings(BaseSettings):
     email_from: str | None = None
     smtp_url: str | None = None  # e.g. smtp+ssl://user:pass@mail:465
 
+    # Resilient background job execution & retry policy
+    job_default_max_attempts: int = 3
+    job_retry_base_delay_seconds: float = 30.0
+    job_retry_max_delay_seconds: float = 3600.0
+    job_retry_backoff_factor: float = 2.0
+    job_stale_running_timeout_seconds: int = 300
+    job_worker_enabled: bool = False
+    job_worker_poll_seconds: int = 15
+
     # pydantic-settings v2 configuration
     model_config = SettingsConfigDict(
         env_file=".env",

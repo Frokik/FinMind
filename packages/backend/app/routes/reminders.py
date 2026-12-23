@@ -4,7 +4,11 @@ from flask_jwt_extended import jwt_required, get_jwt_identity
 from ..extensions import db
 from ..models import Bill, Reminder
 from ..observability import track_reminder_event
-from ..services.reminders import send_reminder
+from ..services.jobs import (
+    REMINDER_SEND_JOB,
+    enqueue_job,
+    process_due_jobs,
+)
 import logging
 
 bp = Blueprint("reminders", __name__)
@@ -171,12 +175,27 @@ def run_due():
         .all()
     )
     for r in items:
-        send_reminder(r)
-        r.sent = True
-        track_reminder_event(event="sent", channel=r.channel)
+        enqueue_job(
+            job_type=REMINDER_SEND_JOB,
+            payload={"reminder_id": r.id},
+            user_id=uid,
+            idempotency_key=f"reminder:{r.id}",
+            next_run_at=datetime.utcnow(),
+        )
     db.session.commit()
-    logger.info("Processed due reminders user=%s count=%s", uid, len(items))
-    return jsonify(processed=len(items))
+    summary = process_due_jobs(user_id=uid, now=now)
+    logger.info(
+        "Processed due reminders user=%s due=%s summary=%s",
+        uid,
+        len(items),
+        summary,
+    )
+    return jsonify(
+        processed=summary["processed"],
+        succeeded=summary["succeeded"],
+        retried=summary["retried"],
+        dead_letter=summary["dead_letter"],
+    )
 
 
 def _bill_channels(bill: Bill) -> list[str]:
